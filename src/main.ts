@@ -123,6 +123,7 @@ function buildToc(): void {
     a.className = `toc-link toc-${h.tagName.toLowerCase()}`;
     a.addEventListener("click", (ev) => {
       ev.preventDefault();
+      cancelReaderScroll();
       // Expand any collapsed <details> the heading lives inside, otherwise it's
       // hidden and scrollIntoView can't reach it (e.g. unclosed <details>).
       let p: HTMLElement | null = h.parentElement;
@@ -446,6 +447,7 @@ async function renderMarkdown(
   }
 
   // New documents start at the top; only hot-reload / live-edit keep position.
+  cancelReaderScroll();
   content.scrollTop = preserveScroll ? scrollTop : 0;
 }
 
@@ -1510,6 +1512,49 @@ function toggleToc(): void {
   layout.classList.toggle("toc-collapsed");
 }
 tocToggle.addEventListener("click", toggleToc);
+// One wheel notch worth of scrolling for the j/k shortcuts.
+const READER_SCROLL_STEP = 120;
+
+// Smooth (wheel-like) scrolling for the reader: j/k push the target further,
+// a rAF loop eases the actual position toward it, so holding a key glides
+// continuously instead of jumping once per key repeat.
+let readerScrollTarget: number | null = null;
+let readerScrollRaf = 0;
+
+function maxReaderScroll(): number {
+  return Math.max(0, content.scrollHeight - content.clientHeight);
+}
+
+function animateReaderScroll(): void {
+  readerScrollRaf = 0;
+  if (readerScrollTarget === null) return;
+  // The document may have been swapped or resized since the last frame.
+  readerScrollTarget = Math.min(readerScrollTarget, maxReaderScroll());
+  const diff = readerScrollTarget - content.scrollTop;
+  if (Math.abs(diff) < 0.5) {
+    content.scrollTop = readerScrollTarget;
+    readerScrollTarget = null;
+    return;
+  }
+  content.scrollTop += diff * 0.28;
+  readerScrollRaf = requestAnimationFrame(animateReaderScroll);
+}
+
+function readerScrollBy(delta: number): void {
+  const base = readerScrollTarget ?? content.scrollTop;
+  readerScrollTarget = Math.max(0, Math.min(base + delta, maxReaderScroll()));
+  if (!readerScrollRaf) readerScrollRaf = requestAnimationFrame(animateReaderScroll);
+}
+
+function cancelReaderScroll(): void {
+  if (readerScrollRaf) cancelAnimationFrame(readerScrollRaf);
+  readerScrollRaf = 0;
+  readerScrollTarget = null;
+}
+
+// A manual wheel scroll takes over from any in-flight key scrolling.
+content.addEventListener("wheel", cancelReaderScroll, { passive: true });
+
 // Plain (unmodified) keys that act on the open document should only fire while
 // reading: not editing, not typing into a field, and no modal on screen.
 function canUseReaderShortcut(ev: KeyboardEvent): boolean {
@@ -1573,6 +1618,24 @@ window.addEventListener("keydown", (ev) => {
     // Reading-mode shortcuts: d = previous file, f = next file.
     ev.preventDefault();
     stepFile(ev.key === "d" || ev.key === "D" ? -1 : 1);
+  } else if (
+    /^[jkJK]$/.test(ev.key) &&
+    !ev.shiftKey &&
+    canUseReaderShortcut(ev)
+  ) {
+    // Reading-mode scrolling: j = down, k = up (one wheel notch per press).
+    ev.preventDefault();
+    readerScrollBy(
+      ev.key === "j" || ev.key === "J" ? READER_SCROLL_STEP : -READER_SCROLL_STEP,
+    );
+  } else if (
+    /^[eE]$/.test(ev.key) &&
+    !ev.shiftKey &&
+    canUseReaderShortcut(ev)
+  ) {
+    // Reading-mode shortcut: e = delete the open file (same as Delete).
+    ev.preventDefault();
+    requestDelete();
   } else if (ev.key === "Escape" && !deleteModal.hidden) {
     hideDeleteModal();
   } else if (ev.key === "Escape" && !diagramModal.hidden) {
